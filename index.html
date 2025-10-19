@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>自由落下ゲーム</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Interフォントを読み込む */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            touch-action: none; /* iOSでのダブルタップによるズームやスクロールを無効化 */
+            overflow: hidden; /* スクロールバーを隠す */
+        }
+        canvas {
+            background-color: #1a202c; /* ダークな背景色 */
+            display: block;
+            border-radius: 0.5rem;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+        }
+        .text-shadow {
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+        }
+        /* レベルアップ時のアニメーション */
+        @keyframes levelUpAnimation {
+            0% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.2); opacity: 0.7; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+        .level-up {
+            animation: levelUpAnimation 0.5s ease-in-out;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white flex flex-col items-center justify-center min-h-screen p-4">
+
+    <div class="w-full max-w-md text-center">
+        <h1 class="text-4xl font-bold mb-2 text-cyan-400 text-shadow">自由落下ゲーム</h1>
+        <p class="text-lg mb-4 text-gray-300">障害物を避けて、どこまでも落ちていこう！</p>
+        <div class="bg-gray-800 p-4 rounded-lg shadow-inner mb-4 flex justify-around">
+            <p class="text-xl">スコア: <span id="score" class="font-bold text-yellow-400">0</span></p>
+            <p class="text-xl">レベル: <span id="level" class="font-bold text-green-400">1</span></p>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- ゲームオーバー時のモーダル -->
+    <div id="gameOverModal" class="hidden fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center">
+        <div class="bg-gray-800 p-8 rounded-lg text-center shadow-2xl transform transition-all scale-95">
+            <h2 class="text-3xl font-bold mb-4 text-red-500">ゲームオーバー</h2>
+            <p class="text-xl mb-2">最終スコア: <span id="finalScore" class="font-bold text-yellow-400">0</span></p>
+            <p class="text-xl mb-6">最終レベル: <span id="finalLevel" class="font-bold text-green-400">0</span></p>
+            <button id="restartButton" class="bg-cyan-500 hover:bg-cyan-600 text-white font-bold py-3 px-6 rounded-lg transition duration-300 transform hover:scale-105">
+                もう一度プレイ
+            </button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreElement = document.getElementById('score');
+        const levelElement = document.getElementById('level');
+        const gameOverModal = document.getElementById('gameOverModal');
+        const finalScoreElement = document.getElementById('finalScore');
+        const finalLevelElement = document.getElementById('finalLevel');
+        const restartButton = document.getElementById('restartButton');
+
+        let player, obstacles, score, gameOver, animationFrameId, keys, level;
+        
+        // ゲームの定数
+        const PLAYER_SIZE = 20;
+        const PLAYER_COLOR = '#4fd1c5'; // Teal
+        const OBSTACLE_COLOR = '#f56565'; // Red
+        const OBSTACLE_HEIGHT = 20;
+        const OBSTACLE_SPEED_INITIAL = 2.5;
+        const OBSTACLE_SPAWN_RATE = 90; 
+        const GAP_SIZE_INITIAL = 130;
+        const SCORE_PER_LEVEL = 10; 
+        const MIN_GAP_SIZE = 60; 
+        
+        let obstacleSpeed;
+        let gapSize;
+        let frameCount = 0;
+
+        function resizeCanvas() {
+            const parent = canvas.parentElement;
+            const maxWidth = 500;
+            const newWidth = Math.min(parent.clientWidth - 32, maxWidth);
+            canvas.width = newWidth;
+            canvas.height = window.innerHeight * 0.6; // 画面の高さに応じて調整
+        }
+
+        const playerController = {
+            x: 0,
+            y: 0,
+            width: PLAYER_SIZE,
+            height: PLAYER_SIZE,
+            speed: 5,
+            draw() {
+                ctx.fillStyle = PLAYER_COLOR;
+                ctx.beginPath();
+                ctx.moveTo(this.x + this.width / 2, this.y);
+                ctx.lineTo(this.x, this.y + this.height);
+                ctx.lineTo(this.x + this.width, this.y + this.height);
+                ctx.closePath();
+                ctx.fill();
+            },
+            update() {
+                if (keys.left) this.x -= this.speed;
+                if (keys.right) this.x += this.speed;
+                if (this.x < 0) this.x = 0;
+                if (this.x + this.width > canvas.width) this.x = canvas.width - this.width;
+            }
+        };
+
+        function createObstacle() {
+            const gapX = Math.random() * (canvas.width - gapSize);
+            obstacles.push({ x: 0, y: canvas.height, width: gapX, height: OBSTACLE_HEIGHT });
+            obstacles.push({ x: gapX + gapSize, y: canvas.height, width: canvas.width - (gapX + gapSize), height: OBSTACLE_HEIGHT });
+        }
+
+        function updateDifficulty() {
+            obstacleSpeed = OBSTACLE_SPEED_INITIAL + (level - 1) * 0.4;
+            gapSize = Math.max(GAP_SIZE_INITIAL - (level - 1) * 8, MIN_GAP_SIZE);
+            levelElement.classList.add('level-up');
+            setTimeout(() => levelElement.classList.remove('level-up'), 500);
+        }
+        
+        function init() {
+            resizeCanvas();
+            player = Object.create(playerController);
+            player.x = canvas.width / 2 - player.width / 2;
+            player.y = 50;
+            obstacles = [];
+            score = 0;
+            level = 1;
+            gameOver = false;
+            frameCount = 0;
+            keys = { left: false, right: false };
+            updateDifficulty();
+            scoreElement.textContent = '0';
+            levelElement.textContent = '1';
+            gameOverModal.classList.add('hidden');
+            if(animationFrameId) cancelAnimationFrame(animationFrameId);
+            gameLoop();
+        }
+
+        function gameLoop() {
+            if (gameOver) return;
+            update();
+            draw();
+            animationFrameId = requestAnimationFrame(gameLoop);
+        }
+        
+        function update() {
+            frameCount++;
+            player.update();
+            if (frameCount % OBSTACLE_SPAWN_RATE === 0) createObstacle();
+
+            for (let i = obstacles.length - 1; i >= 0; i--) {
+                const obs = obstacles[i];
+                obs.y -= obstacleSpeed;
+
+                if (player.x < obs.x + obs.width && player.x + player.width > obs.x &&
+                    player.y < obs.y + obs.height && player.y + player.height > obs.y) {
+                    endGame();
+                    return;
+                }
+                
+                if (obs.y + obs.height < 0) {
+                    obstacles.splice(i, 1);
+                    score += 0.5;
+                    const currentScore = Math.floor(score);
+                    scoreElement.textContent = currentScore;
+                    
+                    if (currentScore >= level * SCORE_PER_LEVEL) {
+                        level++;
+                        levelElement.textContent = level;
+                        updateDifficulty();
+                    }
+                }
+            }
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            player.draw();
+            ctx.fillStyle = OBSTACLE_COLOR;
+            obstacles.forEach(obs => ctx.fillRect(obs.x, obs.y, obs.width, obs.height));
+        }
+        
+        function endGame() {
+            gameOver = true;
+            cancelAnimationFrame(animationFrameId);
+            finalScoreElement.textContent = Math.floor(score);
+            finalLevelElement.textContent = level;
+            gameOverModal.classList.remove('hidden');
+            setTimeout(() => gameOverModal.querySelector('div').classList.remove('scale-95'), 10);
+        }
+
+        // -- Event Listeners --
+        function handleKeyDown(e) {
+            if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = true;
+            if (e.key === 'ArrowRight' || e.key === 'd') keys.right = true;
+        }
+        function handleKeyUp(e) {
+            if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = false;
+            if (e.key === 'ArrowRight' || e.key === 'd') keys.right = false;
+        }
+
+        // iPadを含むすべてのタッチデバイスに対応するハンドラ
+        function handleTouch(e) {
+            e.preventDefault(); // 画面のスクロールやズームを防ぐ
+            if (e.type === 'touchend' || e.type === 'touchcancel' || e.touches.length === 0) {
+                keys.left = false;
+                keys.right = false;
+                return;
+            }
+            const touchX = e.touches[0].clientX;
+            const canvasRect = canvas.getBoundingClientRect();
+            // キャンバスの左半分をタッチしたら左へ、右半分なら右へ
+            if (touchX < canvasRect.left + canvas.width / 2) {
+                keys.left = true;
+                keys.right = false;
+            } else {
+                keys.right = true;
+                keys.left = false;
+            }
+        }
+
+        document.addEventListener('keydown', handleKeyDown);
+        document.addEventListener('keyup', handleKeyUp);
+        
+        canvas.addEventListener('touchstart', handleTouch);
+        canvas.addEventListener('touchmove', handleTouch);
+        canvas.addEventListener('touchend', handleTouch);
+        canvas.addEventListener('touchcancel', handleTouch);
+
+        restartButton.addEventListener('click', init);
+        window.addEventListener('resize', init);
+
+        init();
+    </script>
+</body>
+</html>
+
